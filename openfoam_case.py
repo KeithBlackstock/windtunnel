@@ -185,8 +185,8 @@ def write_dicts(location_in_mesh, mesh=None):
 def _reference_quantities(mesh):
     """lRef, Aref, CofR for the forceCoeffs function object.
 
-    The model is a fin: span along y, thickness along z, so its side (planform)
-    area is in the x-y plane and lift acts along z (see liftDir in controlDict).
+    The model spans y and is thin in z, so its planform area is in the x-y plane
+    and lift acts along z (see liftDir in controlDict).
     lRef = streamwise (x) extent, Aref = x-extent × y-extent, CofR = bounding-box
     centre. With mesh=None, falls back to the bounds of the shipped model.stl.
     """

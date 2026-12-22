@@ -93,6 +93,14 @@
     <div class="hd">Slice opacity</div>
     <input type="range" id="opacity" min="0.15" max="1" step="0.05" value="0.85" />
   </div>
+  <div class="group">
+    <div class="hd">Flow lines</div>
+    <div class="seg" id="linesPick"></div>
+  </div>
+  <div class="group">
+    <div class="hd">Comet speed</div>
+    <input type="range" id="cometRate" min="0.1" max="3" step="0.05" value="1" />
+  </div>
   <div class="group stats">
     <div class="hd">Run</div>
     <div id="stats"></div>
@@ -123,6 +131,15 @@ const FIELDS = {
            what: "Local speed over inlet speed. Dark regions near the model are its wake and stagnation zone." },
 };
 const SLICES = { none: "None", section: "Section (y)", planform: "Planform (z)" };
+const LINES = { off: "Off", lines: "Lines", comets: "Comets" };
+
+// Comets ride the streamlines by particle age, so they move at the local flow
+// speed. TIME_SCALE is physical seconds per animation second at rate 1
+// (U∞ = 10 m/s crosses the 100 mm duct in about 2.5 s).
+const TIME_SCALE = 0.004;
+const COMETS_PER_LINE = 3;
+const TAIL_SEGMENTS = 14;
+const TAIL_TIME = 0.0008;   // physical seconds of path behind each head
 
 // Colour maps sampled at even stops (diverging: blue–white–red; sequential: viridis-like).
 const MAPS = {
@@ -151,8 +168,10 @@ function range(field, vals) {
 }
 
 const MM = 1000;   // the case is in metres; the scene is in millimetres
-const state = { surf: "Cp", slice: "section", sliceField: "speed", opacity: 0.85 };
+const state = { surf: "Cp", slice: "section", sliceField: "speed", opacity: 0.85,
+                lines: "comets", cometRate: 1 };
 let data, results, scene, camera, renderer, controls, meshes = {}, ranges = {};
+let flow = null;   // streamline geometry and comet state, when flow.json has streamlines
 
 async function load() {
   try {
@@ -165,7 +184,10 @@ async function load() {
   }
   try { results = await (await fetch("results.json", { cache: "no-store" })).json(); } catch (e) {}
   document.getElementById("msg").remove();
+  if (!data.streamlines) state.lines = "off";
+  else state.slice = "none";
   build();
+  buildLines();
   ui();
   recolour();
 }
@@ -218,7 +240,10 @@ function build() {
 
   const c = new THREE.Box3().setFromObject(meshes.model).getCenter(new THREE.Vector3());
   camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);
-  camera.position.set(c.x - 70, c.y + 45, c.z + 95);
+  // Upright: z (the model's thickness / lift axis) is up, wings span y, flow runs
+  // left to right; viewed from slightly upstream, to the side and above.
+  camera.up.set(0, 0, 1);
+  camera.position.set(c.x - 45, c.y - 105, c.z + 50);
   controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(c);
   controls.enableDamping = true;
@@ -233,7 +258,103 @@ function build() {
   resize();
   renderer.domElement.addEventListener("pointermove", probe);
   renderer.domElement.addEventListener("pointerleave", () => probeBox.style.display = "none");
-  (function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+  const clock = new THREE.Clock();
+  (function loop() {
+    const dt = Math.min(clock.getDelta(), 1 / 20);
+    if (flow && state.lines === "comets") updateComets(dt);
+    controls.update();
+    renderer.render(scene, camera);
+    requestAnimationFrame(loop);
+  })();
+}
+
+function buildLines() {
+  const sl = data.streamlines;
+  if (!sl) return;
+  const starts = [];
+  let n = 0;
+  for (const c of sl.counts) { starts.push(n); n += c; }
+  ranges["streamlines:speed"] = range("speed", sl.speed);
+  const [, hi] = ranges["streamlines:speed"];
+  const pos = Float32Array.from(sl.points, v => v * MM);
+  const col = new Float32Array(sl.speed.length * 3);
+  sl.speed.forEach((s, i) => {
+    const c = colourAt("sequential", s / hi);
+    col.set([c.r, c.g, c.b], 3 * i);
+  });
+
+  // Static lines: one segment per consecutive pair of points on each line.
+  const idx = [];
+  sl.counts.forEach((c, l) => { for (let j = 0; j < c - 1; j++) idx.push(starts[l] + j, starts[l] + j + 1); });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  g.setIndex(idx);
+  const lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial(
+    { vertexColors: true, transparent: true, opacity: 0.6, depthWrite: false }));
+  lines.renderOrder = 2;
+  scene.add(lines);
+
+  // Comets: each a fading tail of TAIL_SEGMENTS segments, rewritten every frame.
+  const nComets = sl.counts.length * COMETS_PER_LINE;
+  const cg = new THREE.BufferGeometry();
+  cg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(nComets * TAIL_SEGMENTS * 6), 3));
+  cg.setAttribute("color", new THREE.BufferAttribute(new Float32Array(nComets * TAIL_SEGMENTS * 6), 3));
+  const comets = new THREE.LineSegments(cg, new THREE.LineBasicMaterial(
+    { vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  comets.renderOrder = 3;
+  comets.frustumCulled = false;
+  scene.add(comets);
+
+  // Each line loops over its own travel time plus a short gap; comets start at random phases.
+  const span = sl.counts.map((c, l) => sl.age[starts[l] + c - 1] - sl.age[starts[l]]);
+  const phase = Array.from({ length: nComets }, (_, k) => Math.random() * (span[Math.floor(k / COMETS_PER_LINE)] + TAIL_TIME));
+  flow = { starts, pos, col, span, phase, lines, comets, t: 0 };
+}
+
+// Position and colour on line l at `age` (seconds after its seed), interpolated
+// between the bracketing points; null if outside the traced part of the line.
+function sampleLine(l, age, outPos, outCol) {
+  const sl = data.streamlines, { starts, pos, col } = flow;
+  const s = starts[l], e = s + sl.counts[l] - 1;
+  age += sl.age[s];
+  if (age < sl.age[s] || age > sl.age[e]) return false;
+  let lo = s, hi = e;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (sl.age[m] <= age) lo = m; else hi = m; }
+  const da = sl.age[hi] - sl.age[lo];
+  const f = da > 0 ? (age - sl.age[lo]) / da : 0;
+  for (let k = 0; k < 3; k++) {
+    outPos[k] = pos[3 * lo + k] + f * (pos[3 * hi + k] - pos[3 * lo + k]);
+    outCol[k] = col[3 * lo + k] + f * (col[3 * hi + k] - col[3 * lo + k]);
+  }
+  return true;
+}
+
+function updateComets(dt) {
+  flow.t += dt * TIME_SCALE * state.cometRate;
+  const P = flow.comets.geometry.attributes.position, C = flow.comets.geometry.attributes.color;
+  const a = [0, 0, 0], b = [0, 0, 0], ca = [0, 0, 0], cb = [0, 0, 0];
+  const dtail = TAIL_TIME / TAIL_SEGMENTS;
+  flow.phase.forEach((ph, k) => {
+    const l = Math.floor(k / COMETS_PER_LINE);
+    const head = (flow.t + ph) % (flow.span[l] + TAIL_TIME);
+    for (let j = 0; j < TAIL_SEGMENTS; j++) {
+      const v = 2 * (k * TAIL_SEGMENTS + j);
+      const okA = sampleLine(l, head - j * dtail, a, ca);
+      const okB = sampleLine(l, head - (j + 1) * dtail, b, cb);
+      if (!okA || !okB) {   // tail not yet emitted, or head past the end
+        P.setXYZ(v, 0, 0, 0); P.setXYZ(v + 1, 0, 0, 0);
+        C.setXYZ(v, 0, 0, 0); C.setXYZ(v + 1, 0, 0, 0);
+        continue;
+      }
+      // Brighter than the static lines, fading to nothing at the tail end.
+      const fa = 1.6 * (1 - j / TAIL_SEGMENTS) ** 1.5, fb = 1.6 * (1 - (j + 1) / TAIL_SEGMENTS) ** 1.5;
+      P.setXYZ(v, a[0], a[1], a[2]); P.setXYZ(v + 1, b[0], b[1], b[2]);
+      C.setXYZ(v, ca[0] * fa, ca[1] * fa, ca[2] * fa); C.setXYZ(v + 1, cb[0] * fb, cb[1] * fb, cb[2] * fb);
+    }
+  });
+  P.needsUpdate = true;
+  C.needsUpdate = true;
 }
 
 function paint(name, field) {
@@ -257,9 +378,15 @@ function recolour() {
     meshes[s].material.opacity = state.opacity;
     if (state.slice === s) paint(s, state.sliceField);
   }
-  // Legend follows the slice when one is shown, else the model surface.
+  if (flow) {
+    flow.lines.visible = state.lines !== "off";
+    flow.lines.material.opacity = state.lines === "comets" ? 0.15 : 0.6;
+    flow.comets.visible = state.lines === "comets";
+  }
+  // Legend follows the slice when one is shown, else the flow lines, else the model surface.
   const [name, field] = state.slice !== "none" && meshes[state.slice]
-    ? [state.slice, state.sliceField] : ["model", state.surf];
+    ? [state.slice, state.sliceField]
+    : flow && state.lines !== "off" ? ["streamlines", "speed"] : ["model", state.surf];
   const [lo, hi] = ranges[name + ":" + field];
   const f = FIELDS[field];
   document.getElementById("legendTitle").textContent = `${f.label} · ${name}`;
@@ -289,12 +416,17 @@ function ui() {
   seg("slicePick", SLICES, "slice", v => v === "none" || !!data.surfaces[v]);
   seg("sliceField", { Cp: "Cp", speed: "|U| / U∞" }, "sliceField", () => state.slice !== "none");
 
+  seg("linesPick", LINES, "lines", v => v === "off" || !!data.streamlines);
+
   const op = document.getElementById("opacity");
   op.oninput = () => { state.opacity = +op.value; recolour(); };
+  const rate = document.getElementById("cometRate");
+  rate.disabled = !data.streamlines;
+  rate.oninput = () => { state.cometRate = +rate.value; };
 
   const rows = [["Iteration", data.time], ["U∞", `${data.u_inf} m/s`]];
   const co = results && results.coefficients;
-  if (co) rows.push(["Cd", co.Cd.toFixed(4)], ["Cl (side, +z)", co.Cl.toFixed(4)]);
+  if (co) rows.push(["Cd", co.Cd.toFixed(4)], ["Cl (+z)", co.Cl.toFixed(4)]);
   if (results) rows.push(["Converged", results.converged ? "yes" : "no"]);
   document.getElementById("stats").innerHTML =
     rows.map(([k, v]) => `<div class="rowkv"><span>${k}</span><span>${v}</span></div>`).join("");

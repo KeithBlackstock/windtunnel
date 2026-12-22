@@ -8,6 +8,10 @@ positions, triangle indices and dimensionless point fields:
     Cf    = |tau_w| / (0.5 U^2)           model surface only
     speed = |U| / U_inf                    slices only
 
+If postProcessing/streamlines exists (traced by tools/run_case.sh), the lines are
+stored too, with speed and particle age per point; the viewer animates comets
+along them by age.
+
 p_inlet is the mean pressure on the section slice within one background cell of
 the inlet, so Cp is relative to upstream static pressure, not the outlet.
 """
@@ -24,7 +28,7 @@ OUT = ROOT / "docs" / "flow.json"
 
 
 def read_vtk(path):
-    """Legacy ASCII POLYDATA → (points, polygons, point fields)."""
+    """Legacy ASCII POLYDATA → (points, polygons or polylines, point fields)."""
     tok = path.read_text().split()
     i, pts, polys, fields = 0, [], [], {}
     while i < len(tok):
@@ -33,7 +37,7 @@ def read_vtk(path):
             n = int(tok[i + 1])
             pts = [float(v) for v in tok[i + 3:i + 3 + 3 * n]]
             i += 3 + 3 * n
-        elif t == "POLYGONS":
+        elif t in ("POLYGONS", "LINES"):
             n = int(tok[i + 1])
             i += 3
             for _ in range(n):
@@ -132,9 +136,24 @@ def main():
             "fields": fields,
         }
 
+    tracks = sorted(CASE.glob("postProcessing/streamlines/*/tracks.vtk"),
+                    key=lambda p: float(p.parent.name))
+    if tracks:
+        pts, lines, f = read_vtk(tracks[-1])
+        keep = [ln for ln in lines if len(ln) > 1]
+        order = [i for ln in keep for i in ln]
+        out["streamlines"] = {
+            "points": rounded([pts[3 * i + k] for i in order for k in range(3)], 6),
+            "counts": [len(ln) for ln in keep],
+            "speed": rounded([mag(f["U"][i]) / u_inf for i in order], 4),
+            "age": rounded([f["age"][i][0] for i in order], 5),
+        }
+
     OUT.write_text(json.dumps(out, separators=(",", ":")) + "\n")
     sizes = ", ".join(f"{n}: {len(s['triangles']) // 3} tris"
                       for n, s in out["surfaces"].items())
+    if tracks:
+        sizes += f", {len(out['streamlines']['counts'])} streamlines"
     print(f"Wrote {OUT}  (t = {out['time']:g}, p_inlet = {p_inlet:.4g} m²/s², {sizes})")
 
 
