@@ -7,8 +7,8 @@ pieces are reported as null rather than failing, so a partial run still publishe
 from datetime import datetime, timezone
 from pathlib import Path
 import json
-import os
 import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 CASE = ROOT / "case"
@@ -37,6 +37,16 @@ def read(name):
     return path.read_text(errors="replace") if path.exists() else ""
 
 
+def git_commit():
+    """HEAD of the repo the case was built from, or None outside a checkout."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                             capture_output=True, text=True)
+    except OSError:
+        return None
+    return out.stdout.strip() or None
+
+
 def main():
     solve = read("log.simpleFoam")
     check = read("log.checkMesh")
@@ -46,8 +56,7 @@ def main():
 
     results = {
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "commit": os.environ.get("GITHUB_SHA"),
-        "run_url": os.environ.get("RUN_URL"),
+        "commit": git_commit(),
         "mesh_cells": int(cells.group(1)) if cells else None,
         "mesh_ok": "Mesh OK." in check if check else None,
         "iterations": int(times[-1]) if times else None,

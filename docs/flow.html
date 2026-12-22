@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Wind Tunnel Flow Viewer</title>
+<meta name="description" content="Surface pressure and skin friction on the model, plus section and planform slices, from the latest OpenFOAM run." />
+<style>
+  :root{
+    --bg:#080b12;
+    --panel:#0d1220;
+    --ink:#e8eefb;
+    --dim:#8b9cba;
+    --cy:#38bdf8;
+    --line:rgba(120,160,220,.16);
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+  a{color:var(--cy);text-decoration:none}
+  header{position:fixed;top:0;left:0;right:0;z-index:5;background:rgba(8,11,18,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:20px;height:52px;padding:0 20px;font-size:13px}
+  .mark{font-family:var(--mono);font-size:12px;letter-spacing:.16em;text-transform:uppercase}
+  .mark b{color:var(--cy);font-weight:600}
+  .nav nav{margin-left:auto;display:flex;gap:22px}
+  .nav nav a{color:var(--dim)}
+  .nav nav a:hover,.nav nav a.on{color:var(--cy)}
+  #view{position:fixed;inset:52px 0 0 0}
+  #view canvas{display:block}
+  .panel{position:fixed;z-index:4;background:rgba(13,18,32,.92);border:1px solid var(--line);border-radius:12px;padding:14px 16px;backdrop-filter:blur(8px)}
+  .hd{font-family:var(--mono);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--dim);margin:0 0 8px}
+  #controls{top:68px;left:16px;width:250px}
+  .group{margin-bottom:14px}
+  .group:last-child{margin-bottom:0}
+  .seg{display:flex;flex-wrap:wrap;gap:6px}
+  .seg button{font-family:var(--mono);font-size:12px;color:var(--dim);background:#060910;border:1px solid var(--line);border-radius:7px;padding:6px 10px;cursor:pointer}
+  .seg button:hover{color:var(--ink)}
+  .seg button.on{color:var(--cy);border-color:rgba(56,189,248,.55);background:rgba(56,189,248,.08)}
+  .seg button:disabled{opacity:.35;cursor:default}
+  input[type=range]{width:100%;accent-color:var(--cy)}
+  .rowkv{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid rgba(120,160,220,.08);font-size:13px}
+  .rowkv:last-child{border-bottom:0}
+  .rowkv span:first-child{color:var(--dim);font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;text-transform:uppercase}
+  .rowkv span:last-child{font-family:var(--mono)}
+  #legend{right:16px;bottom:16px;width:250px}
+  #bar{height:12px;border-radius:4px;border:1px solid var(--line)}
+  .ticks{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11.5px;color:var(--dim);margin-top:5px}
+  #legend .what{font-size:12.5px;color:#b6c6e2;margin-top:8px;line-height:1.45}
+  #probe{right:16px;top:68px;font-family:var(--mono);font-size:12px;color:#cfe0fb;min-width:170px;display:none}
+  #msg{position:fixed;inset:52px 0 0 0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:13px;color:var(--dim);padding:24px;text-align:center}
+  @media (max-width:700px){
+    #controls{left:16px;right:16px;width:auto;top:auto;bottom:118px;padding:10px 12px}
+    #controls .stats{display:none}
+    #legend{left:16px;right:16px;width:auto}
+    #legend .what{display:none}
+    #probe{left:16px;right:16px;top:64px}
+    .nav nav{display:none}
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <div class="nav">
+    <span class="mark">windtunnel <b>&middot; flow viewer</b></span>
+    <nav><a href="./">Case builder</a><a class="on" href="flow.html">Flow viewer</a><a href="https://github.com/KeithBlackstock/windtunnel" target="_blank" rel="noopener">GitHub</a></nav>
+  </div>
+</header>
+
+<div id="view"></div>
+<div id="msg">Loading flow.json …</div>
+
+<div class="panel" id="controls" hidden>
+  <div class="group">
+    <div class="hd">Model surface</div>
+    <div class="seg" id="surfField"></div>
+  </div>
+  <div class="group">
+    <div class="hd">Slice</div>
+    <div class="seg" id="slicePick"></div>
+  </div>
+  <div class="group">
+    <div class="hd">Slice field</div>
+    <div class="seg" id="sliceField"></div>
+  </div>
+  <div class="group">
+    <div class="hd">Slice opacity</div>
+    <input type="range" id="opacity" min="0.15" max="1" step="0.05" value="0.85" />
+  </div>
+  <div class="group stats">
+    <div class="hd">Run</div>
+    <div id="stats"></div>
+  </div>
+</div>
+
+<div class="panel" id="probe"></div>
+
+<div class="panel" id="legend" hidden>
+  <div class="hd" id="legendTitle"></div>
+  <div id="bar"></div>
+  <div class="ticks"><span id="tLo"></span><span id="tMid"></span><span id="tHi"></span></div>
+  <div class="what" id="legendWhat"></div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// Field metadata: label, explanation and colour map.  Cp diverges about 0;
+// the others are magnitudes, so they use a sequential map from 0.
+const FIELDS = {
+  Cp:    { label: "Cp",       map: "diverging",
+           what: "Pressure coefficient relative to inlet static pressure. Red: stagnation/compression, blue: suction." },
+  Cf:    { label: "Cf",       map: "sequential",
+           what: "Skin-friction coefficient |τw| / ½U². Highest where the boundary layer is thinnest." },
+  speed: { label: "|U| / U∞", map: "sequential",
+           what: "Local speed over inlet speed. Dark regions near the model are its wake and stagnation zone." },
+};
+const SLICES = { none: "None", section: "Section (y)", planform: "Planform (z)" };
+
+// Colour maps sampled at even stops (diverging: blue–white–red; sequential: viridis-like).
+const MAPS = {
+  diverging:  ["#3b4cc0", "#7b9ff9", "#c0d4f5", "#f2f0ef", "#f5c4ad", "#ee8468", "#b40426"],
+  sequential: ["#440154", "#414487", "#2a788e", "#22a884", "#7ad151", "#fde725"],
+};
+const STOPS = Object.fromEntries(Object.entries(MAPS).map(
+  ([k, v]) => [k, v.map(c => new THREE.Color(c))]));
+
+function colourAt(map, t) {
+  const s = STOPS[map];
+  t = Math.min(1, Math.max(0, t)) * (s.length - 1);
+  const i = Math.min(s.length - 2, Math.floor(t));
+  return s[i].clone().lerp(s[i + 1], t - i);
+}
+
+function range(field, vals) {
+  if (FIELDS[field].map === "diverging") {
+    // Symmetric about 0, clipped at the 99th percentile so one spike doesn't wash out the map.
+    const a = vals.map(Math.abs).sort((x, y) => x - y);
+    const m = a[Math.floor(0.99 * (a.length - 1))] || 1;
+    return [-m, m];
+  }
+  const s = [...vals].sort((x, y) => x - y);
+  return [0, s[Math.floor(0.99 * (s.length - 1))] || 1];
+}
+
+const MM = 1000;   // the case is in metres; the scene is in millimetres
+const state = { surf: "Cp", slice: "section", sliceField: "speed", opacity: 0.85 };
+let data, results, scene, camera, renderer, controls, meshes = {}, ranges = {};
+
+async function load() {
+  try {
+    data = await (await fetch("flow.json", { cache: "no-store" })).json();
+  } catch (e) {
+    document.getElementById("msg").textContent =
+      "No flow.json yet. Run the solver, then tools/export_flow.py. " +
+      "(Opening this file directly from disk blocks fetch; serve docs/ over http.)";
+    return;
+  }
+  try { results = await (await fetch("results.json", { cache: "no-store" })).json(); } catch (e) {}
+  document.getElementById("msg").remove();
+  build();
+  ui();
+  recolour();
+}
+
+function geometryFor(surf) {
+  const g = new THREE.BufferGeometry();
+  const p = Float32Array.from(surf.points, v => v * MM);
+  g.setAttribute("position", new THREE.BufferAttribute(p, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(p.length), 3));
+  g.setIndex(surf.triangles);
+  g.computeVertexNormals();
+  return g;
+}
+
+function build() {
+  const view = document.getElementById("view");
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+  renderer.setClearColor(0x060910);
+  view.appendChild(renderer.domElement);
+
+  scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x445066, 0.9));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  sun.position.set(-1, 2, 1.5);
+  scene.add(sun);
+
+  const [Lx, Ly, Lz] = data.domain.map(v => v * MM);
+  const box = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(Lx, Ly, Lz)),
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35 }));
+  box.position.set(Lx / 2, Ly / 2, Lz / 2);
+  scene.add(box);
+
+  // Inlet arrow so the flow direction is never ambiguous.
+  scene.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0),
+    new THREE.Vector3(-14, Ly / 2, Lz / 2), 11, 0x38bdf8, 3.5, 2.2));
+
+  for (const [name, surf] of Object.entries(data.surfaces)) {
+    const isModel = name === "model";
+    const mat = isModel
+      ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.0, side: THREE.DoubleSide })
+      : new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+    const m = new THREE.Mesh(geometryFor(surf), mat);
+    m.userData.name = name;
+    if (!isModel) m.renderOrder = 1;
+    scene.add(m);
+    meshes[name] = m;
+  }
+
+  const c = new THREE.Box3().setFromObject(meshes.model).getCenter(new THREE.Vector3());
+  camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);
+  camera.position.set(c.x - 70, c.y + 45, c.z + 95);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.copy(c);
+  controls.enableDamping = true;
+
+  const resize = () => {
+    const w = view.clientWidth, h = view.clientHeight;
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  window.addEventListener("resize", resize);
+  resize();
+  renderer.domElement.addEventListener("pointermove", probe);
+  renderer.domElement.addEventListener("pointerleave", () => probeBox.style.display = "none");
+  (function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+}
+
+function paint(name, field) {
+  const vals = data.surfaces[name].fields[field];
+  const key = name + ":" + field;
+  ranges[key] ??= range(field, vals);
+  const [lo, hi] = ranges[key];
+  const col = meshes[name].geometry.attributes.color;
+  vals.forEach((v, i) => {
+    const c = colourAt(FIELDS[field].map, (v - lo) / (hi - lo));
+    col.setXYZ(i, c.r, c.g, c.b);
+  });
+  col.needsUpdate = true;
+}
+
+function recolour() {
+  paint("model", state.surf);
+  for (const s of ["section", "planform"]) {
+    if (!meshes[s]) continue;
+    meshes[s].visible = state.slice === s;
+    meshes[s].material.opacity = state.opacity;
+    if (state.slice === s) paint(s, state.sliceField);
+  }
+  // Legend follows the slice when one is shown, else the model surface.
+  const [name, field] = state.slice !== "none" && meshes[state.slice]
+    ? [state.slice, state.sliceField] : ["model", state.surf];
+  const [lo, hi] = ranges[name + ":" + field];
+  const f = FIELDS[field];
+  document.getElementById("legendTitle").textContent = `${f.label} · ${name}`;
+  document.getElementById("bar").style.background = `linear-gradient(90deg, ${MAPS[f.map].join(",")})`;
+  document.getElementById("tLo").textContent = lo.toFixed(2);
+  document.getElementById("tMid").textContent = ((lo + hi) / 2).toFixed(2);
+  document.getElementById("tHi").textContent = hi.toFixed(2);
+  document.getElementById("legendWhat").textContent = f.what;
+}
+
+function seg(id, options, key, enabled = () => true) {
+  const el = document.getElementById(id);
+  el.innerHTML = "";
+  for (const [value, label] of Object.entries(options)) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.disabled = !enabled(value);
+    b.classList.toggle("on", state[key] === value);
+    b.onclick = () => { state[key] = value; ui(); recolour(); };
+    el.appendChild(b);
+  }
+}
+
+function ui() {
+  const modelFields = Object.keys(data.surfaces.model.fields);
+  seg("surfField", Object.fromEntries(modelFields.map(f => [f, FIELDS[f].label])), "surf");
+  seg("slicePick", SLICES, "slice", v => v === "none" || !!data.surfaces[v]);
+  seg("sliceField", { Cp: "Cp", speed: "|U| / U∞" }, "sliceField", () => state.slice !== "none");
+
+  const op = document.getElementById("opacity");
+  op.oninput = () => { state.opacity = +op.value; recolour(); };
+
+  const rows = [["Iteration", data.time], ["U∞", `${data.u_inf} m/s`]];
+  const co = results && results.coefficients;
+  if (co) rows.push(["Cd", co.Cd.toFixed(4)], ["Cl (side, +z)", co.Cl.toFixed(4)]);
+  if (results) rows.push(["Converged", results.converged ? "yes" : "no"]);
+  document.getElementById("stats").innerHTML =
+    rows.map(([k, v]) => `<div class="rowkv"><span>${k}</span><span>${v}</span></div>`).join("");
+
+  document.getElementById("controls").hidden = false;
+  document.getElementById("legend").hidden = false;
+}
+
+// Hover readout: interpolate the shown field at the hit point from the triangle's vertices.
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const probeBox = document.getElementById("probe");
+function probe(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(Object.values(meshes).filter(m => m.visible))[0];
+  if (!hit) { probeBox.style.display = "none"; return; }
+  const name = hit.object.userData.name;
+  const field = name === "model" ? state.surf : state.sliceField;
+  const vals = data.surfaces[name].fields[field];
+  const { a, b, c } = hit.face;
+  const bary = new THREE.Triangle(
+    ...[a, b, c].map(i => new THREE.Vector3().fromBufferAttribute(hit.object.geometry.attributes.position, i))
+  ).getBarycoord(hit.point, new THREE.Vector3());
+  const v = vals[a] * bary.x + vals[b] * bary.y + vals[c] * bary.z;
+  const p = hit.point;
+  probeBox.innerHTML =
+    `<div class="hd">${name}</div>${FIELDS[field].label} = ${v.toFixed(3)}<br>` +
+    `<span style="color:var(--dim)">x ${p.x.toFixed(1)}  y ${p.y.toFixed(1)}  z ${p.z.toFixed(1)} mm</span>`;
+  probeBox.style.display = "block";
+}
+
+load();
+</script>
+</body>
+</html>

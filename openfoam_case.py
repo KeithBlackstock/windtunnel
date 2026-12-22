@@ -14,7 +14,7 @@ optionally meshes and solves:
     python openfoam_case.py --placed-stl      # use case/.../model.stl as-is (already placed)
 
 Meshing/solving call blockMesh, snappyHexMesh and simpleFoam from PATH
-(blueCFD-Core on Windows, or the pinned container image in CI).
+(Foundation OpenFOAM 11; on Windows, under WSL).
 """
 
 from pathlib import Path
@@ -79,7 +79,7 @@ def _foam_header(foam_class, object_name):
 def export_stl(stl_path=None, reposition=False, placed=False):
     if placed:
         # The shipped model.stl is already positioned; re-running placement on it
-        # would re-centre and shift it, so load it untouched (used by CI).
+        # would re-centre and shift it, so load it untouched.
         import trimesh
         mesh = trimesh.load(str(STL_OUT), force="mesh")
         print(f"Using placed STL  →  {STL_OUT}")
@@ -185,7 +185,9 @@ def write_dicts(location_in_mesh, mesh=None):
 def _reference_quantities(mesh):
     """lRef, Aref, CofR for the forceCoeffs function object.
 
-    lRef = streamwise (x) extent, Aref = x-extent × z-extent, CofR = bounding-box
+    The model is a fin: span along y, thickness along z, so its side (planform)
+    area is in the x-y plane and lift acts along z (see liftDir in controlDict).
+    lRef = streamwise (x) extent, Aref = x-extent × y-extent, CofR = bounding-box
     centre. With mesh=None, falls back to the bounds of the shipped model.stl.
     """
     if mesh is None:
@@ -194,7 +196,7 @@ def _reference_quantities(mesh):
     else:
         lo, hi = np.asarray(mesh.bounds, dtype=float)
     chord = hi[0] - lo[0]
-    span = hi[2] - lo[2]
+    span = hi[1] - lo[1]
     return chord, chord * span, tuple(0.5 * (lo + hi))
 
 
@@ -243,13 +245,60 @@ def _write_control_dict(ref):
                 patches         (model);
                 rho             rhoInf;
                 rhoInf          {RHO_INF};
-                liftDir         (0 1 0);
+                liftDir         (0 0 1);
                 dragDir         (1 0 0);
-                pitchAxis       (0 0 1);
+                pitchAxis       (0 1 0);
                 magUInf         {INLET_VELOCITY};
                 lRef            {l_ref:.6g};
                 Aref            {a_ref:.6g};
                 CofR            ({cx:.6g} {cy:.6g} {cz:.6g});
+            }}
+
+            // Wall shear on the model, then sampled surfaces for the flow viewer
+            // (tools/export_flow.py → docs/flow.json).  Order matters: the
+            // surfaces sample the wallShearStress field written just before.
+            wallShearStress
+            {{
+                type            wallShearStress;
+                libs            ("libfieldFunctionObjects.so");
+                patches         (model);
+                writeControl    writeTime;
+            }}
+
+            surfaces
+            {{
+                type            surfaces;
+                libs            ("libsampling.so");
+                writeControl    writeTime;
+                surfaceFormat   vtk;
+                interpolationScheme cellPoint;
+                fields          (p U wallShearStress);
+
+                surfaces
+                (
+                    model
+                    {{
+                        type        patch;
+                        patches     (model);
+                        interpolate true;
+                    }}
+                    section     // normal to y, through the model centre
+                    {{
+                        type        cutPlane;
+                        planeType   pointAndNormal;
+                        point       ({cx:.6g} {cy:.6g} {cz:.6g});
+                        normal      (0 1 0);
+                        interpolate true;
+                    }}
+                    planform    // normal to z, through the model centre
+                    {{
+                        type        cutPlane;
+                        planeType   pointAndNormal;
+                        point       ({cx:.6g} {cy:.6g} {cz:.6g});
+                        normal      (0 0 1);
+                        interpolate true;
+                    }}
+                );
             }}
         }}
         """)
@@ -619,7 +668,7 @@ def _write_initial_fields():
 def run_meshing():
     """
     Call blockMesh then snappyHexMesh; the executables must be on PATH
-    (blueCFD-Core on Windows, or the pinned OpenFOAM container image).
+    (Foundation OpenFOAM 11; on Windows, under WSL).
     """
     case = str(CASE_DIR)
 

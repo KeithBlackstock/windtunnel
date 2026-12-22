@@ -1,10 +1,16 @@
 {
-  "generated": "2026-10-22T14:31:47+00:00",
-  "commit": "6f551d9d5c96602a0bc79ea303871b6c44ca790a",
-  "run_url": "https://github.com/KeithBlackstock/windtunnel/actions/runs/39796314151",
+  "generated": "2026-12-22T20:17:23+00:00",
+  "commit": null,
   "mesh_cells": 24649,
   "mesh_ok": true,
-  "iterations": null,
+  "iterations": 1500,
   "converged": false,
-  "coefficients": null
+  "coefficients": {
+    "Time": 1500.0,
+    "Cm": -0.01276962,
+    "Cd": 0.0251888,
+    "Cl": 0.1088905,
+    "Cl(f)": 0.04167561,
+    "Cl(r)": 0.06721485
+  }
 }
