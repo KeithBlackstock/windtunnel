@@ -77,19 +77,23 @@
 <div id="msg">Loading flow.json …</div>
 
 <div class="panel" id="controls" hidden>
+  <div class="group" id="caseGroup" hidden>
+    <div class="hd">Case</div>
+    <div class="seg" id="casePick"></div>
+  </div>
   <div class="group">
     <div class="hd">Model surface</div>
     <div class="seg" id="surfField"></div>
   </div>
-  <div class="group">
+  <div class="group slice-ui">
     <div class="hd">Slice</div>
     <div class="seg" id="slicePick"></div>
   </div>
-  <div class="group">
+  <div class="group slice-ui">
     <div class="hd">Slice field</div>
     <div class="seg" id="sliceField"></div>
   </div>
-  <div class="group">
+  <div class="group slice-ui">
     <div class="hd">Slice opacity</div>
     <input type="range" id="opacity" min="0.15" max="1" step="0.05" value="0.85" />
   </div>
@@ -128,18 +132,28 @@ const FIELDS = {
   Cf:    { label: "Cf",       map: "sequential",
            what: "Skin-friction coefficient |τw| / ½U². Highest where the boundary layer is thinnest." },
   speed: { label: "|U| / U∞", map: "sequential",
-           what: "Local speed over inlet speed. Dark regions near the model are its wake and stagnation zone." },
+           what: "Local speed over inlet speed, stretched over the 5th–95th percentile range. Values outside that range are clipped to the end colours." },
 };
 const SLICES = { none: "None", section: "Section (y)", planform: "Planform (z)" };
 const LINES = { off: "Off", lines: "Lines", comets: "Comets" };
 
 // Comets ride the streamlines by particle age, so they move at the local flow
 // speed. TIME_SCALE is physical seconds per animation second at rate 1
-// (U∞ = 10 m/s crosses the 100 mm duct in about 2.5 s).
-const TIME_SCALE = 0.004;
+// (U∞ = 10 m/s crosses the 100 mm duct in about 2.5 s). Both times are for the
+// duct's 36 mm model and scale with the model size (sizeScale, set in build()).
+const BASE_TIME_SCALE = 0.004;
 const COMETS_PER_LINE = 3;
 const TAIL_SEGMENTS = 14;
-const TAIL_TIME = 0.0008;   // physical seconds of path behind each head
+const BASE_TAIL_TIME = 0.0008;   // physical seconds of path behind each head
+const BASE_MODEL_MM = 36;
+let TIME_SCALE = BASE_TIME_SCALE, TAIL_TIME = BASE_TAIL_TIME;
+
+// ?data=runs/<set>/<case>/ reads that run's flow.json and results.json instead
+// of the duct's (run_local.py --aircraft opens it like that).
+const DATA = (() => {
+  const d = new URLSearchParams(location.search).get("data") || "";
+  return /^[\w\-\/.]*$/.test(d) && !d.includes("..") ? d.replace(/\/?$/, d ? "/" : "") : "";
+})();
 
 // Colour maps sampled at even stops (diverging: blue–white–red; sequential: viridis-like).
 const MAPS = {
@@ -164,6 +178,11 @@ function range(field, vals) {
     return [-m, m];
   }
   const s = [...vals].sort((x, y) => x - y);
+  if (field === "speed") {
+    const lo = s[Math.floor(0.05 * (s.length - 1))];
+    const hi = s[Math.floor(0.95 * (s.length - 1))];
+    return hi - lo > 1e-6 ? [lo, hi] : [0, Math.max(hi, 1)];
+  }
   return [0, s[Math.floor(0.99 * (s.length - 1))] || 1];
 }
 
@@ -175,17 +194,26 @@ let flow = null;   // streamline geometry and comet state, when flow.json has st
 
 async function load() {
   try {
-    data = await (await fetch("flow.json", { cache: "no-store" })).json();
+    data = await (await fetch(DATA + "flow.json", { cache: "no-store" })).json();
   } catch (e) {
     document.getElementById("msg").textContent =
-      "No flow.json yet. Run the solver, then tools/export_flow.py. " +
+      `No ${DATA}flow.json yet. Run the solver, then tools/export_flow.py. ` +
       "(Opening this file directly from disk blocks fetch; serve docs/ over http.)";
     return;
   }
-  try { results = await (await fetch("results.json", { cache: "no-store" })).json(); } catch (e) {}
+  try { results = await (await fetch(DATA + "results.json", { cache: "no-store" })).json(); } catch (e) {}
+  // Sibling cases of an aircraft run (docs/runs/<set>/index.json from run_local.py).
+  const set = DATA.match(/^(runs\/[^/]+\/)([^/]+)\/$/);
+  if (set) {
+    try {
+      const idx = await (await fetch(set[1] + "index.json", { cache: "no-store" })).json();
+      state.cases = { set: set[1], current: set[2], list: idx.cases };
+    } catch (e) {}
+  }
   document.getElementById("msg").remove();
   if (!data.streamlines) state.lines = "off";
   else state.slice = "none";
+  if (!data.surfaces.section && !data.surfaces.planform) state.slice = "none";
   build();
   buildLines();
   ui();
@@ -222,9 +250,10 @@ function build() {
   box.position.set(Lx / 2, Ly / 2, Lz / 2);
   scene.add(box);
 
-  // Inlet arrow so the flow direction is never ambiguous.
+  // Inlet arrow so the flow direction is never ambiguous (sized for the 100 mm duct).
+  const a = Lx / 100;
   scene.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0),
-    new THREE.Vector3(-14, Ly / 2, Lz / 2), 11, 0x38bdf8, 3.5, 2.2));
+    new THREE.Vector3(-14 * a, Ly / 2, Lz / 2), 11 * a, 0x38bdf8, 3.5 * a, 2.2 * a));
 
   for (const [name, surf] of Object.entries(data.surfaces)) {
     const isModel = name === "model";
@@ -238,12 +267,16 @@ function build() {
     meshes[name] = m;
   }
 
-  const c = new THREE.Box3().setFromObject(meshes.model).getCenter(new THREE.Vector3());
-  camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);
+  const bounds = new THREE.Box3().setFromObject(meshes.model);
+  const c = bounds.getCenter(new THREE.Vector3());
+  const k = bounds.getSize(new THREE.Vector3()).length() / Math.sqrt(3) / BASE_MODEL_MM * 1.25;
+  TIME_SCALE = BASE_TIME_SCALE * k;
+  TAIL_TIME = BASE_TAIL_TIME * k;
+  camera = new THREE.PerspectiveCamera(40, 1, 0.5 * k, 10 * Math.max(Lx, Ly, Lz));
   // Upright: z (the model's thickness / lift axis) is up, wings span y, flow runs
   // left to right; viewed from slightly upstream, to the side and above.
   camera.up.set(0, 0, 1);
-  camera.position.set(c.x - 45, c.y - 105, c.z + 50);
+  camera.position.set(c.x - 45 * k, c.y - 105 * k, c.z + 50 * k);
   controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(c);
   controls.enableDamping = true;
@@ -275,11 +308,11 @@ function buildLines() {
   let n = 0;
   for (const c of sl.counts) { starts.push(n); n += c; }
   ranges["streamlines:speed"] = range("speed", sl.speed);
-  const [, hi] = ranges["streamlines:speed"];
+  const [lo, hi] = ranges["streamlines:speed"];
   const pos = Float32Array.from(sl.points, v => v * MM);
   const col = new Float32Array(sl.speed.length * 3);
   sl.speed.forEach((s, i) => {
-    const c = colourAt("sequential", s / hi);
+    const c = colourAt(FIELDS.speed.map, (s - lo) / (hi - lo));
     col.set([c.r, c.g, c.b], 3 * i);
   });
 
@@ -412,6 +445,21 @@ function seg(id, options, key, enabled = () => true) {
 
 function ui() {
   const modelFields = Object.keys(data.surfaces.model.fields);
+  if (state.cases) {
+    const { set, current, list } = state.cases;
+    const el = document.getElementById("casePick");
+    el.innerHTML = "";
+    for (const name of list) {
+      const b = document.createElement("button");
+      b.textContent = name;
+      b.classList.toggle("on", name === current);
+      b.onclick = () => { if (name !== current) location.search = `?data=${set}${name}/`; };
+      el.appendChild(b);
+    }
+    document.getElementById("caseGroup").hidden = false;
+  }
+  const hasSlices = !!(data.surfaces.section || data.surfaces.planform);
+  document.querySelectorAll(".slice-ui").forEach(g => g.hidden = !hasSlices);
   seg("surfField", Object.fromEntries(modelFields.map(f => [f, FIELDS[f].label])), "surf");
   seg("slicePick", SLICES, "slice", v => v === "none" || !!data.surfaces[v]);
   seg("sliceField", { Cp: "Cp", speed: "|U| / U∞" }, "sliceField", () => state.slice !== "none");
@@ -427,6 +475,9 @@ function ui() {
   const rows = [["Iteration", data.time], ["U∞", `${data.u_inf} m/s`]];
   const co = results && results.coefficients;
   if (co) rows.push(["Cd", co.Cd.toFixed(4)], ["Cl (+z)", co.Cl.toFixed(4)]);
+  const fN = results && results.forces_N;
+  if (fN) rows.push(["Drag (+x)", `${fN.drag.toFixed(4)} N`], ["Side (+y)", `${fN.side.toFixed(4)} N`],
+                    ["Lift (+z)", `${fN.lift.toFixed(4)} N`]);
   if (results) rows.push(["Converged", results.converged ? "yes" : "no"]);
   document.getElementById("stats").innerHTML =
     rows.map(([k, v]) => `<div class="rowkv"><span>${k}</span><span>${v}</span></div>`).join("");
